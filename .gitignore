@@ -1,0 +1,31 @@
+# Build output
+/bin/
+*.exe
+*.test
+*.out
+
+# Go
+/vendor/
+
+# Secrets and local config - never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# Node / dashboard
+node_modules/
+dashboard/dist/
+
+# Research data that is large or generated
+research/datasets/*
+!research/datasets/.gitkeep
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
