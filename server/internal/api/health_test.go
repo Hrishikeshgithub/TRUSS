@@ -8,7 +8,7 @@ import (
 )
 
 func TestHealthOK(t *testing.T) {
-	srv := httptest.NewServer(NewRouter())
+	srv := httptest.NewServer(NewRouter(Deps{}))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/healthz")
@@ -33,7 +33,7 @@ func TestHealthOK(t *testing.T) {
 }
 
 func TestHealthRejectsPost(t *testing.T) {
-	srv := httptest.NewServer(NewRouter())
+	srv := httptest.NewServer(NewRouter(Deps{}))
 	defer srv.Close()
 
 	resp, err := http.Post(srv.URL+"/healthz", "text/plain", nil)
@@ -48,7 +48,7 @@ func TestHealthRejectsPost(t *testing.T) {
 }
 
 func TestUnknownPathIs404(t *testing.T) {
-	srv := httptest.NewServer(NewRouter())
+	srv := httptest.NewServer(NewRouter(Deps{}))
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/nope")
@@ -59,5 +59,19 @@ func TestUnknownPathIs404(t *testing.T) {
 
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestDeviceRoutesAbsentWithoutStore(t *testing.T) {
+	srv := httptest.NewServer(NewRouter(Deps{}))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/api/v1/devices")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 when no store is configured", resp.StatusCode)
 	}
 }

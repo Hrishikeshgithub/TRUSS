@@ -16,10 +16,28 @@ type HealthResponse struct {
 	Time    string `json:"time"`
 }
 
+// Deps are the dependencies of the router. If Devices is nil or EnrollKey is
+// empty, only the health endpoint is served.
+type Deps struct {
+	Devices   DeviceStore
+	EnrollKey string // shared secret a device must present (development only)
+	Network   string // network name devices join, default "default"
+}
+
 // NewRouter returns the control server's HTTP router.
-func NewRouter() http.Handler {
+func NewRouter(d Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", handleHealth)
+
+	if d.Devices != nil && d.EnrollKey != "" {
+		network := d.Network
+		if network == "" {
+			network = "default"
+		}
+		h := &deviceHandlers{store: d.Devices, network: network}
+		mux.Handle("POST /api/v1/devices", requireKey(d.EnrollKey, http.HandlerFunc(h.register)))
+		mux.Handle("GET /api/v1/devices", requireKey(d.EnrollKey, http.HandlerFunc(h.list)))
+	}
 	return mux
 }
 

@@ -2,6 +2,8 @@ package control
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -32,8 +34,10 @@ func TestHealthServerError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := New(srv.URL).Health(context.Background()); err == nil {
-		t.Fatal("expected an error for HTTP 500")
+	_, err := New(srv.URL).Health(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 500 {
+		t.Fatalf("err = %v, want *APIError with status 500", err)
 	}
 }
 
@@ -44,5 +48,81 @@ func TestHealthUnreachable(t *testing.T) {
 
 	if _, err := New(url).Health(context.Background()); err == nil {
 		t.Fatal("expected an error when the server is down")
+	}
+}
+
+func TestRegisterSendsKeyAndBody(t *testing.T) {
+	var gotAuth string
+	var gotReq RegisterRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/devices" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&gotReq)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":3,"name":"laptop","virtual_ip":"100.64.0.1","status":"registered"}`))
+	}))
+	defer srv.Close()
+
+	dev, created, err := New(srv.URL).Register(context.Background(), "secret", RegisterRequest{Name: "laptop", NodePublicKey: "pk", OS: "linux", AgentVersion: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || dev.ID != 3 || dev.VirtualIP != "100.64.0.1" {
+		t.Fatalf("created=%v dev=%+v", created, dev)
+	}
+	if gotAuth != "Bearer secret" {
+		t.Fatalf("Authorization = %q", gotAuth)
+	}
+	if gotReq.Name != "laptop" || gotReq.NodePublicKey != "pk" {
+		t.Fatalf("server received %+v", gotReq)
+	}
+}
+
+func TestRegisterExistingIsNotCreated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":1,"name":"laptop","virtual_ip":"100.64.0.1"}`)) // 200 OK
+	}))
+	defer srv.Close()
+
+	_, created, err := New(srv.URL).Register(context.Background(), "k", RegisterRequest{})
+	if err != nil || created {
+		t.Fatalf("created=%v err=%v; want created=false, no error", created, err)
+	}
+}
+
+func TestRegisterAPIErrorMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"a device with this name already exists in the network"}`))
+	}))
+	defer srv.Close()
+
+	_, _, err := New(srv.URL).Register(context.Background(), "k", RegisterRequest{})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 409 || apiErr.Message == "" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestListDevices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer k" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"devices":[{"id":1,"name":"a","virtual_ip":"100.64.0.1"},{"id":2,"name":"b","virtual_ip":"100.64.0.2"}]}`))
+	}))
+	defer srv.Close()
+
+	got, err := New(srv.URL).ListDevices(context.Background(), "k")
+	if err != nil || len(got) != 2 || got[1].Name != "b" {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if _, err := New(srv.URL).ListDevices(context.Background(), "wrong"); err == nil {
+		t.Fatal("expected an error with the wrong key")
 	}
 }
