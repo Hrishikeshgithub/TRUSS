@@ -34,8 +34,18 @@ type Device struct {
 	OS            string
 	AgentVersion  string
 	Status        string
+	NATMapping    string // "unknown", "independent" or "dependent" (see docs/nat-traversal.md)
 	CreatedAt     time.Time
 }
+
+// Endpoint is an address a device reports as reachable.
+type Endpoint struct {
+	Addr string // "ip:port"
+	Kind string // "local" or "stun"
+}
+
+// EndpointTTL is how long a reported endpoint stays valid without being refreshed.
+const EndpointTTL = 2 * time.Minute
 
 // RegisterParams describes a device that wants to join a network.
 type RegisterParams struct {
@@ -70,12 +80,12 @@ func NewFromPool(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // Close releases all database connections.
 func (s *Store) Close() { s.pool.Close() }
 
-const deviceCols = `d.id, d.network_id, d.name, d.node_pubkey, host(d.virtual_ip), d.os, d.agent_version, d.status, d.created_at`
+const deviceCols = `d.id, d.network_id, d.name, d.node_pubkey, host(d.virtual_ip), d.os, d.agent_version, d.status, d.nat_mapping, d.created_at`
 
 func scanDevice(row pgx.Row) (Device, error) {
 	var d Device
 	var ip string
-	if err := row.Scan(&d.ID, &d.NetworkID, &d.Name, &d.NodePublicKey, &ip, &d.OS, &d.AgentVersion, &d.Status, &d.CreatedAt); err != nil {
+	if err := row.Scan(&d.ID, &d.NetworkID, &d.Name, &d.NodePublicKey, &ip, &d.OS, &d.AgentVersion, &d.Status, &d.NATMapping, &d.CreatedAt); err != nil {
 		return Device{}, err
 	}
 	addr, err := netip.ParseAddr(ip)
@@ -197,4 +207,59 @@ func (s *Store) DeviceByPublicKey(ctx context.Context, key string) (Device, erro
 		return Device{}, ErrDeviceNotFound
 	}
 	return d, err
+}
+
+// ReplaceEndpoints replaces the set of endpoints reported by a device and records
+// its NAT mapping behaviour. It also marks the device as seen.
+func (s *Store) ReplaceEndpoints(ctx context.Context, deviceID int64, eps []Endpoint, natMapping string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `UPDATE devices SET nat_mapping = $2, last_seen = now() WHERE id = $1`, deviceID, natMapping)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrDeviceNotFound
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM device_endpoints WHERE device_id = $1`, deviceID); err != nil {
+		return err
+	}
+	for _, e := range eps {
+		if _, err := tx.Exec(ctx, `INSERT INTO device_endpoints (device_id, addr, kind) VALUES ($1, $2, $3)
+			ON CONFLICT (device_id, addr) DO NOTHING`, deviceID, e.Addr, e.Kind); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// Endpoints returns the fresh (not older than EndpointTTL) endpoints of every
+// device in a network, keyed by device id.
+func (s *Store) Endpoints(ctx context.Context, network string) (map[int64][]Endpoint, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT e.device_id, e.addr, e.kind
+		FROM device_endpoints e
+		JOIN devices d ON d.id = e.device_id
+		JOIN networks n ON n.id = d.network_id
+		WHERE n.name = $1 AND e.reported_at > now() - make_interval(secs => $2)
+		ORDER BY e.device_id, e.addr`, network, EndpointTTL.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[int64][]Endpoint)
+	for rows.Next() {
+		var id int64
+		var e Endpoint
+		if err := rows.Scan(&id, &e.Addr, &e.Kind); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], e)
+	}
+	return out, rows.Err()
 }

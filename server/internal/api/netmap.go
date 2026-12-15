@@ -24,12 +24,19 @@ type RelayInfo struct {
 	Token string `json:"token"` // hex; valid only for the requesting device's key
 }
 
+// PeerResponse is a peer as seen in a netmap: the device plus where it can be reached.
+type PeerResponse struct {
+	DeviceResponse
+	Endpoints []EndpointInfo `json:"endpoints"`
+}
+
 // NetmapResponse is a device's view of the network: itself, its peers and the relay.
 type NetmapResponse struct {
-	Self        DeviceResponse   `json:"self"`
-	Peers       []DeviceResponse `json:"peers"`
-	NetworkCIDR string           `json:"network_cidr"`
-	Relay       *RelayInfo       `json:"relay,omitempty"`
+	Self        DeviceResponse `json:"self"`
+	Peers       []PeerResponse `json:"peers"`
+	NetworkCIDR string         `json:"network_cidr"`
+	Relay       *RelayInfo     `json:"relay,omitempty"`
+	STUN        []string       `json:"stun,omitempty"` // STUN servers for discovering the public address
 }
 
 // netmap handles GET /api/v1/netmap?node_key=<base64 public key>.
@@ -58,11 +65,23 @@ func (h *deviceHandlers) netmap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := NetmapResponse{Self: toResponse(self), Peers: make([]DeviceResponse, 0, len(all)), NetworkCIDR: ipam.DefaultCIDR}
+	eps, err := h.store.Endpoints(r.Context(), h.network)
+	if err != nil {
+		slog.Error("netmap: endpoints failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	out := NetmapResponse{Self: toResponse(self), Peers: make([]PeerResponse, 0, len(all)), NetworkCIDR: ipam.DefaultCIDR, STUN: h.stun}
 	for _, d := range all {
-		if d.ID != self.ID {
-			out.Peers = append(out.Peers, toResponse(d))
+		if d.ID == self.ID {
+			continue
 		}
+		p := PeerResponse{DeviceResponse: toResponse(d), Endpoints: []EndpointInfo{}}
+		for _, e := range eps[d.ID] {
+			p.Endpoints = append(p.Endpoints, EndpointInfo{Addr: e.Addr, Kind: e.Kind})
+		}
+		out.Peers = append(out.Peers, p)
 	}
 
 	if h.relay != nil {

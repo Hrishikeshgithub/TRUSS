@@ -83,25 +83,57 @@ Lists the devices of the network, oldest first.
 
 ## GET /api/v1/netmap?node_key=<base64 public key>
 
-Returns the calling device's view of the network: itself, its peers, the network range and (if configured) the relay. Used by `trussd`.
+Returns the calling device's view of the network: itself, its peers (with the addresses they can be reached at), the network range, the relay and the STUN servers. Used by `trussd`.
 
 ```json
 {
-  "self":  { "id": 1, "name": "laptop", "virtual_ip": "100.64.0.1", "...": "..." },
-  "peers": [ { "id": 2, "name": "phone", "virtual_ip": "100.64.0.2", "...": "..." } ],
+  "self":  { "id": 1, "name": "laptop", "virtual_ip": "100.64.0.1", "nat_mapping": "independent", "...": "..." },
+  "peers": [
+    { "id": 2, "name": "phone", "virtual_ip": "100.64.0.2", "nat_mapping": "dependent",
+      "endpoints": [ { "addr": "192.168.1.7:41641", "kind": "local" },
+                     { "addr": "203.0.113.9:50234", "kind": "stun" } ],
+      "...": "..." }
+  ],
   "network_cidr": "100.64.0.0/10",
-  "relay": { "addr": "tcp://203.0.113.5:8443", "token": "<hex>" }
+  "relay": { "addr": "tcp://203.0.113.5:8443", "token": "<hex>" },
+  "stun":  [ "203.0.113.5:3478", "203.0.113.5:3479" ]
 }
 ```
 
 | Status | Meaning |
 |---|---|
-| `200` | success; `relay` is omitted when the server has no relay configured |
+| `200` | success; `relay` is omitted when the server has no relay configured, `stun` when none is advertised |
 | `400` | `node_key` missing or not a base64 32-byte key |
 | `401` | missing or invalid enrollment key |
 | `404` | no device is registered with this key |
 
-The relay token is valid only for the requesting device's key. See [relay.md](relay.md).
+Peer `endpoints` are only those reported within the last 2 minutes. The relay token is valid only for the requesting device's key. See [relay.md](relay.md) and [nat-traversal.md](nat-traversal.md).
+
+## PUT /api/v1/endpoints?node_key=<base64 public key>
+
+A device reports the addresses it can be reached at and how its NAT behaves, so its peers can try a direct connection. Devices send this at start-up and every 30 seconds; each call replaces the previous set.
+
+```json
+{
+  "endpoints": [ { "addr": "192.168.1.7:41641", "kind": "local" },
+                 { "addr": "203.0.113.9:50234", "kind": "stun" } ],
+  "nat_mapping": "independent"
+}
+```
+
+| Field | Rules |
+|---|---|
+| `endpoints` | at most 16; `addr` is `ip:port` (IPv4 or IPv6) with a non-zero port, not unspecified, multicast or broadcast; `kind` is `local` (an interface address) or `stun` (the public address a STUN server saw) |
+| `nat_mapping` | `unknown`, `independent` (same public port for every destination: direct connections likely) or `dependent` (a new public port per destination, "symmetric": direct connections unlikely). Defaults to `unknown`. |
+
+| Status | Meaning |
+|---|---|
+| `204` | stored |
+| `400` | validation error |
+| `401` | missing or invalid enrollment key |
+| `404` | no device is registered with this key |
+
+Because a device's endpoints are handed to its peers, which then send probes to them, the server limits their number and shape. Probes are small, authenticated, rate-limited and only sent to addresses of devices in the same network; see the security notes in [nat-traversal.md](nat-traversal.md).
 
 ## Address allocation
 

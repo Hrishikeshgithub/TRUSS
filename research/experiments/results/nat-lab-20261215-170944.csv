@@ -1,0 +1,7 @@
+scenario,strategy,nat_a,nat_b,relay_only,run,path_a_to_b,path_b_to_a,tunnel_up,ms_to_first_ping,ms_to_direct,rtt_ms_avg,mbit_per_s,detected_nat_a,detected_nat_b,direct_addr_a,direct_addr_b
+both cone NATs (synchronized),synchronized,cone,cone,0,1,relay,relay,1,5065,,1.497,210.8,independent,independent,,
+both cone NATs (continuous),continuous,cone,cone,0,1,relay,relay,1,5068,,2.877,215.4,independent,independent,,
+both cone NATs (synchronized),synchronized,cone,cone,0,2,relay,relay,1,1041,,1.770,201.4,independent,independent,,
+both cone NATs (continuous),continuous,cone,cone,0,2,relay,relay,1,90,,1.688,211.0,independent,independent,,
+both cone NATs (synchronized),synchronized,cone,cone,0,3,relay,relay,1,1026,,1.485,197.0,independent,independent,,
+both cone NATs (continuous),continuous,cone,cone,0,3,relay,relay,1,1030,,1.724,214.3,unknown,unknown,,

@@ -1,0 +1,15 @@
+scenario,strategy,nat_a,nat_b,relay_only,run,path_a_to_b,path_b_to_a,tunnel_up,ms_to_first_ping,ms_to_direct,rtt_ms_avg,mbit_per_s,detected_nat_a,detected_nat_b,direct_addr_a,direct_addr_b
+both cone NATs (synchronized),synchronized,cone,cone,0,1,direct,direct,1,5503,5601,63.189,67.6,independent,independent,10.0.0.3:52199,10.0.0.2:42836
+both cone NATs (continuous),continuous,cone,cone,0,1,direct,direct,1,5419,5534,61.663,60.6,independent,independent,10.0.0.3:46958,10.0.0.2:36797
+public + cone NAT (synchronized),synchronized,public,cone,0,1,direct,direct,1,5316,5512,62.672,20.3,independent,independent,10.0.0.3:55666,192.168.1.2:36630
+public + cone NAT (continuous),continuous,public,cone,0,1,direct,direct,1,5423,5535,61.794,18.3,independent,independent,10.0.0.3:39620,192.168.1.2:39252
+cone + symmetric NAT (synchronized),synchronized,cone,symmetric,0,1,relay,relay,1,5266,,62.071,123.4,unknown,unknown,,
+both symmetric NATs (synchronized),synchronized,symmetric,symmetric,0,1,relay,relay,1,5375,,63.245,120.9,dependent,dependent,,
+both cone, relay forced (baseline),synchronized,cone,cone,1,1,relay,relay,1,5219,,62.027,100.2,unknown,unknown,,
+both cone NATs (synchronized),synchronized,cone,cone,0,2,direct,direct,1,5495,5805,62.143,21.1,independent,independent,10.0.0.3:50622,10.0.0.2:45126
+both cone NATs (continuous),continuous,cone,cone,0,2,direct,direct,1,5269,6641,62.219,33.6,independent,independent,10.0.0.3:45129,10.0.0.2:34852
+public + cone NAT (synchronized),synchronized,public,cone,0,2,direct,direct,1,5433,5562,59.310,19.9,independent,independent,10.0.0.3:47663,192.168.1.2:44310
+public + cone NAT (continuous),continuous,public,cone,0,2,direct,direct,1,5332,5473,62.140,17.8,unknown,unknown,,
+cone + symmetric NAT (synchronized),synchronized,cone,symmetric,0,2,direct,direct,1,5262,7836,62.520,91.5,independent,dependent,,
+both symmetric NATs (synchronized),synchronized,symmetric,symmetric,0,2,relay,relay,1,5351,,62.053,78.2,dependent,dependent,,
+both cone, relay forced (baseline),synchronized,cone,cone,1,2,relay,relay,1,5369,,62.761,120.2,unknown,unknown,,

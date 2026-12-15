@@ -6,6 +6,9 @@
 //	TRUSS_RELAY_LISTEN     listen address (default 127.0.0.1:8443)
 //	TRUSS_RELAY_TLS_CERT   optional PEM certificate; with TRUSS_RELAY_TLS_KEY enables TLS
 //	TRUSS_RELAY_TLS_KEY    optional PEM private key
+//	TRUSS_STUN_LISTEN      comma-separated UDP addresses for the built-in STUN server
+//	                       (default 127.0.0.1:3478,127.0.0.1:3479). Two ports let devices
+//	                       detect whether their NAT maps ports per destination.
 package main
 
 import (
@@ -15,10 +18,12 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Hrishikeshgithub/TRUSS/internal/relay"
+	"github.com/Hrishikeshgithub/TRUSS/internal/stun"
 	"github.com/Hrishikeshgithub/TRUSS/internal/version"
 )
 
@@ -60,6 +65,25 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	stunAddrs := os.Getenv("TRUSS_STUN_LISTEN")
+	if stunAddrs == "" {
+		stunAddrs = "127.0.0.1:3478,127.0.0.1:3479"
+	}
+	for _, a := range strings.Split(stunAddrs, ",") {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		pc, err := net.ListenPacket("udp4", a)
+		if err != nil {
+			log.Error("STUN listen failed", "addr", a, "error", err)
+			os.Exit(1)
+		}
+		defer pc.Close()
+		go func() { _ = stun.Serve(pc) }()
+		log.Info("STUN server listening", "addr", a)
+	}
 
 	go func() {
 		log.Info("relay starting", "addr", addr, "mode", mode, "version", version.Version)

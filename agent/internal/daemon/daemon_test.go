@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -23,8 +24,10 @@ import (
 	"github.com/Hrishikeshgithub/TRUSS/agent/internal/control"
 	"github.com/Hrishikeshgithub/TRUSS/agent/internal/keys"
 	"github.com/Hrishikeshgithub/TRUSS/agent/internal/state"
+	"github.com/Hrishikeshgithub/TRUSS/agent/internal/status"
 	"github.com/Hrishikeshgithub/TRUSS/internal/relay"
 	"github.com/Hrishikeshgithub/TRUSS/internal/relayproto"
+	"github.com/Hrishikeshgithub/TRUSS/internal/stun"
 )
 
 const enrollKey = "test-enroll-key"
@@ -40,8 +43,12 @@ type fakeControl struct {
 	noRelay   bool
 	rejectAll bool
 
+	stunList []string
+
 	mu      sync.Mutex
 	devices []control.Device // in order; IDs 1..n
+	eps     map[int64][]control.Endpoint
+	nat     map[int64]string
 }
 
 func newFakeControl(t *testing.T, relayAddr string) *fakeControl {
@@ -90,10 +97,25 @@ func (f *fakeControl) handle(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"error":"no device is registered with this public key"}`))
 		return
 	}
-	nm := control.Netmap{Self: *self, NetworkCIDR: "100.64.0.0/10", Peers: []control.Device{}}
+
+	if r.Method == http.MethodPut && r.URL.Path == "/api/v1/endpoints" {
+		var req control.EndpointsRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if f.eps == nil {
+			f.eps, f.nat = map[int64][]control.Endpoint{}, map[int64]string{}
+		}
+		f.eps[self.ID], f.nat[self.ID] = req.Endpoints, req.NATMapping
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	nm := control.Netmap{Self: *self, NetworkCIDR: "100.64.0.0/10", Peers: []control.Peer{}, STUN: f.stunList}
 	for _, d := range f.devices {
 		if d.ID != self.ID {
-			nm.Peers = append(nm.Peers, d)
+			nm.Peers = append(nm.Peers, control.Peer{Device: d, Endpoints: f.eps[d.ID]})
 		}
 	}
 	if !f.noRelay {
@@ -103,6 +125,18 @@ func (f *fakeControl) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(nm)
+}
+
+func (f *fakeControl) reportedNAT(id int64) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.nat[id]
+}
+
+func (f *fakeControl) reportedEndpoints(id int64) []control.Endpoint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]control.Endpoint(nil), f.eps[id]...)
 }
 
 func hexKey(b64 string) (relayproto.Key, error) {
@@ -128,10 +162,12 @@ func startRelay(t *testing.T) string {
 }
 
 type agent struct {
-	pair keys.Pair
-	ip   netip.Addr
-	id   state.Device
-	net  chan *netstack.Net
+	pair   keys.Pair
+	ip     netip.Addr
+	id     state.Device
+	net    chan *netstack.Net
+	tweak  func(*Options)
+	status string
 }
 
 func newAgent(t *testing.T, f *fakeControl, name, ip string) *agent {
@@ -148,6 +184,14 @@ func newAgent(t *testing.T, f *fakeControl, name, ip string) *agent {
 }
 
 func (a *agent) opts() Options {
+	o := a.baseOpts()
+	if a.tweak != nil {
+		a.tweak(&o)
+	}
+	return o
+}
+
+func (a *agent) baseOpts() Options {
 	return Options{
 		Identity: a.id, EnrollKey: enrollKey, PollInterval: 100 * time.Millisecond, Logger: quiet(),
 		OpenTUN: func(_ string, mtu int, addr netip.Prefix) (tun.Device, error) {
@@ -315,3 +359,148 @@ func TestRunRequiresOpenTUN(t *testing.T) {
 }
 
 func base64Decode(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
+
+// ---------------- direct connections ----------------
+
+func startSTUN(t *testing.T) string {
+	t.Helper()
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = stun.Serve(pc) }()
+	t.Cleanup(func() { pc.Close() })
+	return pc.LocalAddr().String()
+}
+
+func readStatus(path string) (status.Status, bool) {
+	st, err := status.Read(path)
+	return st, err == nil
+}
+
+func peerPath(path, name string) string {
+	st, ok := readStatus(path)
+	if !ok {
+		return ""
+	}
+	for _, p := range st.Peers {
+		if p.Name == name {
+			return p.Path
+		}
+	}
+	return ""
+}
+
+func waitUntil(t *testing.T, what string, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestAgentsDiscoverEachOtherAndSwitchToADirectPath(t *testing.T) {
+	relayAddr := startRelay(t)
+	f := newFakeControl(t, relayAddr)
+	f.stunList = []string{startSTUN(t), startSTUN(t)} // two servers: lets the agents classify their NAT
+
+	dir := t.TempDir()
+	a := newAgent(t, f, "laptop", "100.64.0.1")
+	b := newAgent(t, f, "phone", "100.64.0.2")
+	for _, ag := range []*agent{a, b} {
+		ag := ag
+		ag.status = filepath.Join(dir, ag.id.Name+".json")
+		ag.tweak = func(o *Options) {
+			o.AllowLoopback, o.StatusPath, o.SearchInterval = true, ag.status, 100*time.Millisecond
+		}
+	}
+	a.run(t)
+	b.run(t)
+	na, nb := waitNet(t, a), waitNet(t, b)
+	serveEcho(t, nb, b.ip, 9000)
+
+	// Both sides learn their addresses through STUN and report them.
+	waitUntil(t, "endpoints to be reported", 10*time.Second, func() bool {
+		return len(f.reportedEndpoints(1)) > 0 && len(f.reportedEndpoints(2)) > 0
+	})
+	eps := f.reportedEndpoints(1)
+	hasKind := func(kind string) bool {
+		for _, e := range eps {
+			if e.Kind == kind {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasKind("local") || !hasKind("stun") {
+		t.Fatalf("laptop reported %+v; want both a local and a stun endpoint", eps)
+	}
+	if got := f.reportedNAT(1); got != "independent" {
+		t.Fatalf("reported nat_mapping = %q; on loopback (no NAT) both STUN servers see the same address", got)
+	}
+
+	// Traffic works, and the path becomes direct on both sides.
+	var got string
+	var err error
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		if got, err = tryRoundTrip(na, netip.AddrPortFrom(b.ip, 9000), "hello", 3*time.Second); err == nil {
+			break
+		}
+	}
+	if err != nil || got != "HELLO" {
+		t.Fatalf("laptop -> phone: got %q, err %v", got, err)
+	}
+	waitUntil(t, "the laptop to see a direct path to the phone", 15*time.Second, func() bool { return peerPath(a.status, "phone") == "direct" })
+	waitUntil(t, "the phone to see a direct path to the laptop", 15*time.Second, func() bool { return peerPath(b.status, "laptop") == "direct" })
+
+	st, _ := readStatus(a.status)
+	if st.NATMapping != "independent" || st.Reflexive == "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if st.Peers[0].DirectAddr == "" || st.Peers[0].FoundAfterMs <= 0 {
+		t.Fatalf("direct peer status lacks details: %+v", st.Peers[0])
+	}
+	if got, err := tryRoundTrip(na, netip.AddrPortFrom(b.ip, 9000), "now direct", 5*time.Second); err != nil || got != "NOW DIRECT" {
+		t.Fatalf("over the direct path: got %q, err %v", got, err)
+	}
+}
+
+func TestDisableDirectKeepsEverythingOnTheRelay(t *testing.T) {
+	relayAddr := startRelay(t)
+	f := newFakeControl(t, relayAddr)
+	f.stunList = []string{startSTUN(t), startSTUN(t)}
+
+	dir := t.TempDir()
+	a := newAgent(t, f, "laptop", "100.64.0.1")
+	b := newAgent(t, f, "phone", "100.64.0.2")
+	for _, ag := range []*agent{a, b} {
+		ag := ag
+		ag.status = filepath.Join(dir, ag.id.Name+".json")
+		ag.tweak = func(o *Options) { o.DisableDirect, o.StatusPath, o.AllowLoopback = true, ag.status, true }
+	}
+	a.run(t)
+	b.run(t)
+	na, nb := waitNet(t, a), waitNet(t, b)
+	serveEcho(t, nb, b.ip, 9000)
+
+	var got string
+	var err error
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		if got, err = tryRoundTrip(na, netip.AddrPortFrom(b.ip, 9000), "relay only", 3*time.Second); err == nil {
+			break
+		}
+	}
+	if err != nil || got != "RELAY ONLY" {
+		t.Fatalf("got %q, err %v", got, err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if p := peerPath(a.status, "phone"); p != "relay" {
+		t.Fatalf("path = %q, want relay when direct connections are disabled", p)
+	}
+	if n := len(f.reportedEndpoints(1)); n != 0 {
+		t.Fatalf("a relay-only device reported %d endpoints; it should advertise none", n)
+	}
+}

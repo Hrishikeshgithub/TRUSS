@@ -23,6 +23,25 @@ type fakeStore struct {
 	devices []store.Device
 	err     error // returned by RegisterDevice when set
 	last    store.RegisterParams
+	eps     map[int64][]store.Endpoint
+	nat     map[int64]string
+}
+
+func (f *fakeStore) ReplaceEndpoints(_ context.Context, id int64, eps []store.Endpoint, nat string) error {
+	if f.eps == nil {
+		f.eps, f.nat = map[int64][]store.Endpoint{}, map[int64]string{}
+	}
+	f.eps[id], f.nat[id] = eps, nat
+	for i := range f.devices {
+		if f.devices[i].ID == id {
+			f.devices[i].NATMapping = nat
+		}
+	}
+	return nil
+}
+
+func (f *fakeStore) Endpoints(context.Context, string) (map[int64][]store.Endpoint, error) {
+	return f.eps, nil
 }
 
 func (f *fakeStore) RegisterDevice(_ context.Context, p store.RegisterParams) (store.Device, bool, error) {

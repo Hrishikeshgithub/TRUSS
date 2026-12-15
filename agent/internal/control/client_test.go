@@ -126,3 +126,50 @@ func TestListDevices(t *testing.T) {
 		t.Fatal("expected an error with the wrong key")
 	}
 }
+
+func TestReportEndpoints(t *testing.T) {
+	var gotAuth, gotMethod, gotKey string
+	var got EndpointsRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotMethod, gotKey = r.Header.Get("Authorization"), r.Method, r.URL.Query().Get("node_key")
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	err := New(srv.URL).ReportEndpoints(context.Background(), "secret", "a+b/c=", EndpointsRequest{
+		Endpoints:  []Endpoint{{Addr: "192.168.1.2:41641", Kind: "local"}},
+		NATMapping: "independent",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != "PUT" || gotAuth != "Bearer secret" || gotKey != "a+b/c=" {
+		t.Fatalf("method %q auth %q node_key %q", gotMethod, gotAuth, gotKey)
+	}
+	if len(got.Endpoints) != 1 || got.Endpoints[0].Kind != "local" || got.NATMapping != "independent" {
+		t.Fatalf("server received %+v", got)
+	}
+}
+
+func TestNetmapDecodesPeerEndpointsAndSTUN(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"self":{"id":1,"name":"a","virtual_ip":"100.64.0.1"},
+			"peers":[{"id":2,"name":"b","virtual_ip":"100.64.0.2","nat_mapping":"dependent",
+				"endpoints":[{"addr":"203.0.113.9:5000","kind":"stun"}]}],
+			"network_cidr":"100.64.0.0/10","stun":["relay.test:3478","relay.test:3479"]}`))
+	}))
+	defer srv.Close()
+
+	nm, err := New(srv.URL).Netmap(context.Background(), "k", "node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nm.Peers) != 1 || nm.Peers[0].Name != "b" || nm.Peers[0].NATMapping != "dependent" ||
+		len(nm.Peers[0].Endpoints) != 1 || nm.Peers[0].Endpoints[0].Addr != "203.0.113.9:5000" {
+		t.Fatalf("peers = %+v", nm.Peers)
+	}
+	if len(nm.STUN) != 2 || nm.STUN[1] != "relay.test:3479" {
+		t.Fatalf("stun = %+v", nm.STUN)
+	}
+}

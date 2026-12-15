@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -57,6 +58,17 @@ func main() {
 		os.Exit(1)
 	default:
 		log.Warn("no relay configured; devices will not be able to connect through a relay")
+	}
+
+	if stunAddrs := os.Getenv("TRUSS_STUN_ADDR"); stunAddrs != "" {
+		for _, a := range strings.Split(stunAddrs, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				deps.STUN = append(deps.STUN, a)
+			}
+		}
+		log.Info("STUN servers advertised to devices", "servers", deps.STUN)
+	} else {
+		log.Warn("TRUSS_STUN_ADDR not set; devices cannot discover their public address and will use the relay only")
 	}
 
 	srv := &http.Server{

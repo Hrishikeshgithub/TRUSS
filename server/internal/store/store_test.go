@@ -215,3 +215,68 @@ func TestDeviceByPublicKey(t *testing.T) {
 		t.Fatalf("err = %v, want ErrDeviceNotFound", err)
 	}
 }
+
+func TestReplaceEndpointsAndRead(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	a, _, _ := st.RegisterDevice(ctx, params("laptop", "key-a"))
+	b, _, _ := st.RegisterDevice(ctx, params("phone", "key-b"))
+
+	err := st.ReplaceEndpoints(ctx, a.ID, []Endpoint{{"192.168.1.5:41641", "local"}, {"203.0.113.9:41641", "stun"}}, "independent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceEndpoints(ctx, b.ID, []Endpoint{{"10.0.0.7:5000", "local"}}, "dependent"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.Endpoints(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got[a.ID]) != 2 || len(got[b.ID]) != 1 || got[b.ID][0].Addr != "10.0.0.7:5000" {
+		t.Fatalf("unexpected endpoints: %+v", got)
+	}
+
+	// Replacing really replaces: the old addresses are gone.
+	if err := st.ReplaceEndpoints(ctx, a.ID, []Endpoint{{"198.51.100.1:1000", "stun"}}, "independent"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.Endpoints(ctx, "default")
+	if len(got[a.ID]) != 1 || got[a.ID][0].Addr != "198.51.100.1:1000" {
+		t.Fatalf("endpoints were not replaced: %+v", got[a.ID])
+	}
+
+	// NAT mapping is stored on the device.
+	d, _ := st.DeviceByPublicKey(ctx, "key-b")
+	if d.NATMapping != "dependent" {
+		t.Fatalf("nat mapping = %q, want dependent", d.NATMapping)
+	}
+	if fresh, _ := st.DeviceByPublicKey(ctx, "key-a"); fresh.NATMapping != "independent" {
+		t.Fatalf("nat mapping = %q", fresh.NATMapping)
+	}
+}
+
+func TestEndpointsExpire(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	a, _, _ := st.RegisterDevice(ctx, params("laptop", "key-a"))
+	if err := st.ReplaceEndpoints(ctx, a.ID, []Endpoint{{"192.168.1.5:41641", "local"}}, "unknown"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.pool.Exec(ctx, `UPDATE device_endpoints SET reported_at = now() - interval '10 minutes'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Endpoints(ctx, "default")
+	if err != nil || len(got[a.ID]) != 0 {
+		t.Fatalf("stale endpoints must not be returned: %+v, %v", got, err)
+	}
+}
+
+func TestReplaceEndpointsUnknownDevice(t *testing.T) {
+	st := newTestStore(t)
+	if err := st.ReplaceEndpoints(context.Background(), 9999, nil, "unknown"); !errors.Is(err, ErrDeviceNotFound) {
+		t.Fatalf("err = %v, want ErrDeviceNotFound", err)
+	}
+}

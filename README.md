@@ -4,7 +4,7 @@
 
 TRUSS connects all of your devices (laptops, servers, phones) into one private, encrypted network that you manage from a single dashboard, whichever Wi-Fi or mobile network each device is on. It is a from-scratch, open implementation of the core ideas behind mesh VPNs such as Tailscale: identity-based login, WireGuard-encrypted peer-to-peer tunnels, NAT traversal with relay fallback, and default-deny access rules.
 
-> Status: early development. Done so far: control server with PostgreSQL, device registration, private IP allocation, a relay, and a working WireGuard tunnel between devices through the relay (Linux). Direct connections (NAT traversal), the dashboard, access rules and the Windows, macOS and Android agents are still to come. Not ready for production use.
+> Status: early development. Done so far: control server with PostgreSQL, device registration, private IP allocation, a relay, a working WireGuard tunnel between devices (Linux), and direct connections between devices through NAT (STUN, authenticated probes, relay fallback). The dashboard, access rules and the Windows, macOS and Android agents are still to come. Not ready for production use.
 
 ## How it works
 
@@ -20,21 +20,21 @@ Dashboard (React) ──HTTPS──► Control server (Go) ◄──HTTPS/gRPC�
 - **Data plane** (`agent/`): the device agent creates the virtual interface and WireGuard tunnels.
 - **Relay** (`relay/`): forwards already-encrypted packets only when two devices cannot connect directly.
 
-Full requirements and design: [docs/PRD.md](docs/PRD.md), [docs/TRD.md](docs/TRD.md). API reference: [docs/api.md](docs/api.md). Relay and tunnel: [docs/relay.md](docs/relay.md).
+Full requirements and design: [docs/PRD.md](docs/PRD.md), [docs/TRD.md](docs/TRD.md). API reference: [docs/api.md](docs/api.md). Relay and tunnel: [docs/relay.md](docs/relay.md). Direct connections: [docs/nat-traversal.md](docs/nat-traversal.md).
 
 ## Repository layout
 
 ```
 agent/        device software: truss CLI, trussd daemon (relay client, WireGuard tunnel, TUN setup)
 server/       control server (api, store, ipam)
-relay/        relay server command (the code is in internal/relay)
+relay/        relay + STUN server command (the code is in internal/relay and internal/stun)
 dashboard/    web UI (later)
 proto/        gRPC / protobuf definitions
 deploy/       Docker Compose and deployment files
 scripts/      developer helper scripts
 research/     experiments, datasets, notebooks, paper
 docs/         PRD, TRD, API reference
-internal/     code shared by all binaries (relay server, relay protocol, version)
+internal/     code shared by all binaries (relay server, relay protocol, STUN, version)
 ```
 
 ## Prerequisites
@@ -72,8 +72,9 @@ cd path\to\truss
 
 go run ./agent/cmd/truss ping-server
 go run ./agent/cmd/truss register --name laptop     # gets a private IP such as 100.64.0.1
-go run ./agent/cmd/truss status
+go run ./agent/cmd/truss status        # identity, and how each peer is reached (direct or relay) once trussd runs
 go run ./agent/cmd/truss devices
+go run ./agent/cmd/truss netcheck      # how this network treats UDP: your public address and NAT type
 ```
 
 To simulate several devices on one machine, give each its own state directory:
@@ -82,6 +83,10 @@ To simulate several devices on one machine, give each its own state directory:
 $env:TRUSS_STATE_DIR = "$env:TEMP\truss-phone"; go run ./agent/cmd/truss register --name phone
 $env:TRUSS_STATE_DIR = $null
 ```
+
+### NAT traversal lab (Linux or WSL2)
+
+`research/experiments/nat-lab.sh` builds two home-router-style NATs with network namespaces and iptables, puts a device behind each, and measures whether and how fast a direct path forms: both cone, public + cone, cone + symmetric, both symmetric, plus a relay-only baseline and a comparison of the two probing strategies. It writes a CSV to `research/experiments/results/`. Run it the same way as the demo below, with `bash research/experiments/nat-lab.sh` (see the header of the script for options such as `RUNS`, `ONLY` and `LAB_DELAY_MS`).
 
 ### Live demo of the tunnel (Linux or WSL2)
 
@@ -107,6 +112,8 @@ wsl -d Ubuntu -u root -- bash "/mnt/f/Project Tailscale/truss/scripts/wsl-demo.s
 | `TRUSS_RELAY_SECRET` | server, relay | required for the relay | shared secret (at least 16 characters) used to issue and check relay tokens |
 | `TRUSS_RELAY_ADDR` | server | unset | relay address advertised to devices, e.g. `tcp://127.0.0.1:8443` or `tls://relay.example.com:443` |
 | `TRUSS_RELAY_LISTEN` | relay | `127.0.0.1:8443` | address the relay listens on (add `TRUSS_RELAY_TLS_CERT` / `TRUSS_RELAY_TLS_KEY` for TLS) |
+| `TRUSS_STUN_LISTEN` | relay | `127.0.0.1:3478,127.0.0.1:3479` | UDP addresses of the built-in STUN server; two ports let devices detect port-dependent NATs |
+| `TRUSS_STUN_ADDR` | server | unset | the same servers as devices should reach them, e.g. `203.0.113.5:3478,203.0.113.5:3479`; without it devices cannot discover their public address and stay on the relay |
 | `TRUSS_SERVER` | CLI | `http://127.0.0.1:8080` | control server URL |
 | `TRUSS_STATE_DIR` | CLI | user config dir | where the device identity (including its private key) is stored |
 | `TRUSS_TEST_DATABASE_URL` | tests | unset | enables the database tests |

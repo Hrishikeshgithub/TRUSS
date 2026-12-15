@@ -37,7 +37,26 @@ type Device struct {
 	OS            string `json:"os"`
 	AgentVersion  string `json:"agent_version"`
 	Status        string `json:"status"`
+	NATMapping    string `json:"nat_mapping"`
 	CreatedAt     string `json:"created_at"`
+}
+
+// Endpoint is an address a device can be reached at.
+type Endpoint struct {
+	Addr string `json:"addr"`
+	Kind string `json:"kind"` // "local" or "stun"
+}
+
+// Peer is another device in the network, with the addresses it can be reached at.
+type Peer struct {
+	Device
+	Endpoints []Endpoint `json:"endpoints"`
+}
+
+// EndpointsRequest is what a device reports about how it can be reached.
+type EndpointsRequest struct {
+	Endpoints  []Endpoint `json:"endpoints"`
+	NATMapping string     `json:"nat_mapping"`
 }
 
 // APIError is an error response from the control server.
@@ -150,9 +169,10 @@ type RelayInfo struct {
 // Netmap is this device's view of the network.
 type Netmap struct {
 	Self        Device     `json:"self"`
-	Peers       []Device   `json:"peers"`
+	Peers       []Peer     `json:"peers"`
 	NetworkCIDR string     `json:"network_cidr"`
 	Relay       *RelayInfo `json:"relay,omitempty"`
+	STUN        []string   `json:"stun,omitempty"`
 }
 
 // Netmap fetches the peers and relay information for the device with public key nodeKey.
@@ -160,4 +180,11 @@ func (c *Client) Netmap(ctx context.Context, enrollKey, nodeKey string) (Netmap,
 	var nm Netmap
 	_, err := c.do(ctx, http.MethodGet, "/api/v1/netmap?node_key="+url.QueryEscape(nodeKey), enrollKey, nil, &nm)
 	return nm, err
+}
+
+// ReportEndpoints tells the control server which addresses this device can be
+// reached at, so its peers can try them for a direct connection.
+func (c *Client) ReportEndpoints(ctx context.Context, enrollKey, nodeKey string, req EndpointsRequest) error {
+	_, err := c.do(ctx, http.MethodPut, "/api/v1/endpoints?node_key="+url.QueryEscape(nodeKey), enrollKey, req, nil)
+	return err
 }

@@ -23,6 +23,7 @@ type Deps struct {
 	EnrollKey string       // shared secret a device must present (development only)
 	Network   string       // network name devices join, default "default"
 	Relay     *RelayConfig // optional; when set, netmaps include relay address and token
+	STUN      []string     // optional "host:port" STUN servers advertised in netmaps
 }
 
 // NewRouter returns the control server's HTTP router.
@@ -35,10 +36,11 @@ func NewRouter(d Deps) http.Handler {
 		if network == "" {
 			network = "default"
 		}
-		h := &deviceHandlers{store: d.Devices, network: network, relay: d.Relay}
+		h := &deviceHandlers{store: d.Devices, network: network, relay: d.Relay, stun: d.STUN}
 		mux.Handle("POST /api/v1/devices", requireKey(d.EnrollKey, http.HandlerFunc(h.register)))
 		mux.Handle("GET /api/v1/devices", requireKey(d.EnrollKey, http.HandlerFunc(h.list)))
 		mux.Handle("GET /api/v1/netmap", requireKey(d.EnrollKey, http.HandlerFunc(h.netmap)))
+		mux.Handle("PUT /api/v1/endpoints", requireKey(d.EnrollKey, http.HandlerFunc(h.endpoints)))
 	}
 	return mux
 }

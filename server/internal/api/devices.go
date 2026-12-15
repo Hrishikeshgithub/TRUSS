@@ -22,6 +22,8 @@ type DeviceStore interface {
 	RegisterDevice(ctx context.Context, p store.RegisterParams) (store.Device, bool, error)
 	ListDevices(ctx context.Context, network string) ([]store.Device, error)
 	DeviceByPublicKey(ctx context.Context, key string) (store.Device, error)
+	ReplaceEndpoints(ctx context.Context, deviceID int64, eps []store.Endpoint, natMapping string) error
+	Endpoints(ctx context.Context, network string) (map[int64][]store.Endpoint, error)
 }
 
 // RegisterRequest is the body of POST /api/v1/devices.
@@ -41,6 +43,7 @@ type DeviceResponse struct {
 	OS            string `json:"os"`
 	AgentVersion  string `json:"agent_version"`
 	Status        string `json:"status"`
+	NATMapping    string `json:"nat_mapping"`
 	CreatedAt     string `json:"created_at"`
 }
 
@@ -61,6 +64,7 @@ type deviceHandlers struct {
 	store   DeviceStore
 	network string
 	relay   *RelayConfig // nil when no relay is configured
+	stun    []string     // STUN servers advertised to devices
 }
 
 func decodeBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
@@ -74,6 +78,7 @@ func toResponse(d store.Device) DeviceResponse {
 		OS:            d.OS,
 		AgentVersion:  d.AgentVersion,
 		Status:        d.Status,
+		NATMapping:    d.NATMapping,
 		CreatedAt:     d.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }

@@ -6,7 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -15,7 +18,10 @@ import (
 
 	"github.com/Hrishikeshgithub/TRUSS/agent/internal/control"
 	"github.com/Hrishikeshgithub/TRUSS/agent/internal/keys"
+	"github.com/Hrishikeshgithub/TRUSS/agent/internal/netcheck"
 	"github.com/Hrishikeshgithub/TRUSS/agent/internal/state"
+	"github.com/Hrishikeshgithub/TRUSS/agent/internal/status"
+	"github.com/Hrishikeshgithub/TRUSS/internal/stun"
 	"github.com/Hrishikeshgithub/TRUSS/internal/version"
 )
 
@@ -25,7 +31,8 @@ Usage:
   truss version
   truss ping-server [--server URL]
   truss register [--server URL] [--name NAME]     register this device
-  truss status                                    show this device's identity
+  truss status                                    show this device's identity and how it reaches each peer
+  truss netcheck [--stun host:port,host:port]     check how this network lets devices connect directly
   truss devices [--server URL]                    list devices in the network
   truss netmap                                    show this device's peers and relay
 
@@ -49,7 +56,9 @@ func main() {
 	case "register":
 		os.Exit(register(args))
 	case "status":
-		os.Exit(status())
+		os.Exit(showStatus())
+	case "netcheck":
+		os.Exit(netCheck(args))
 	case "devices":
 		os.Exit(devices(args))
 	case "netmap":
@@ -168,7 +177,7 @@ func register(args []string) int {
 	return 0
 }
 
-func status() int {
+func showStatus() int {
 	d, err := state.Load()
 	if err != nil {
 		return fail("%v", err)
@@ -180,6 +189,104 @@ func status() int {
 	fmt.Printf("server:      %s\n", d.Server)
 	fmt.Printf("public key:  %s\n", d.PublicKey)
 	fmt.Printf("state dir:   %s\n", dir)
+
+	st, err := status.Read(filepath.Join(dir, "status.json"))
+	if err != nil {
+		fmt.Println("\n(trussd is not running, or has not written its status yet)")
+		return 0
+	}
+	fmt.Printf("\nnetwork:     nat mapping %s", st.NATMapping)
+	if st.Reflexive != "" {
+		fmt.Printf(", public address %s", st.Reflexive)
+	}
+	fmt.Printf("\nupdated:     %s\n\n", st.Updated)
+	tw := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
+	fmt.Fprintln(tw, "PEER\tVIRTUAL IP\tPATH\tDIRECT ADDRESS\tRTT")
+	for _, p := range st.Peers {
+		rtt := "-"
+		if p.RTTMillis > 0 {
+			rtt = fmt.Sprintf("%.1f ms", p.RTTMillis)
+		}
+		addr := "-"
+		if p.DirectAddr != "" {
+			addr = p.DirectAddr
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", p.Name, p.VirtualIP, p.Path, addr, rtt)
+	}
+	_ = tw.Flush()
+	return 0
+}
+
+// stunQuerier lets netcheck use a plain UDP socket for STUN queries.
+type stunQuerier struct{ c *net.UDPConn }
+
+func (s stunQuerier) QuerySTUN(ctx context.Context, server netip.AddrPort) (netip.AddrPort, error) {
+	return stun.Query(ctx, s.c, server, 2*time.Second)
+}
+
+// netCheck tells you how this network treats UDP: your addresses, your public
+// address, and whether your NAT maps ports per destination.
+func netCheck(args []string) int {
+	fs := flag.NewFlagSet("netcheck", flag.ContinueOnError)
+	stunFlag := fs.String("stun", "", "comma-separated STUN servers (default: those the control server advertises)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	var servers []string
+	if *stunFlag != "" {
+		servers = strings.Split(*stunFlag, ",")
+	} else {
+		d, err := state.Load()
+		if err != nil {
+			return fail("%v (or pass --stun)", err)
+		}
+		enrollKey := os.Getenv("TRUSS_ENROLL_KEY")
+		if enrollKey == "" {
+			return fail("set TRUSS_ENROLL_KEY, or pass --stun host:port,host:port")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		nm, err := control.New(d.Server).Netmap(ctx, enrollKey, d.PublicKey)
+		cancel()
+		if err != nil {
+			return fail("%v", err)
+		}
+		servers = nm.STUN
+	}
+	resolved := netcheck.ResolveServers(servers)
+	if len(resolved) == 0 {
+		return fail("no usable STUN servers; the control server does not advertise any (TRUSS_STUN_ADDR)")
+	}
+
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		return fail("open a UDP socket: %v", err)
+	}
+	defer conn.Close()
+	port := uint16(conn.LocalAddr().(*net.UDPAddr).Port)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rep := netcheck.Run(ctx, stunQuerier{conn}, resolved, port, false, netip.MustParsePrefix("100.64.0.0/10"))
+
+	fmt.Println("local addresses:")
+	for _, a := range rep.Local {
+		fmt.Printf("  %s\n", a)
+	}
+	if rep.Reflexive.IsValid() {
+		fmt.Printf("public address:  %s\n", rep.Reflexive)
+	} else {
+		fmt.Println("public address:  unknown (no STUN server answered; is UDP blocked?)")
+	}
+	fmt.Printf("nat mapping:     %s\n", rep.Mapping)
+	switch rep.Mapping {
+	case netcheck.MappingIndependent:
+		fmt.Println("\nThis network keeps the same public port for every destination. Direct connections to other devices are likely to work.")
+	case netcheck.MappingDependent:
+		fmt.Println("\nThis network picks a different public port per destination (a \"symmetric\" NAT). Direct connections usually fail; traffic will use the relay.")
+	default:
+		fmt.Println("\nCould not tell: fewer than two STUN servers answered.")
+	}
 	return 0
 }
 
