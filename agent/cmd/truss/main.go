@@ -8,8 +8,8 @@ import (
 	"os"
 	"time"
 
-	"truss/agent/internal/control"
-	"truss/internal/version"
+	"github.com/Hrishikeshgithub/TRUSS/agent/internal/control"
+	"github.com/Hrishikeshgithub/TRUSS/internal/version"
 )
 
 const usage = `truss - TRUSS command-line client

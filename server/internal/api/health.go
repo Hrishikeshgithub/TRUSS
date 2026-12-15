@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"truss/internal/version"
+	"github.com/Hrishikeshgithub/TRUSS/internal/version"
 )
 
 // HealthResponse is returned by GET /healthz.

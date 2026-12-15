@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"truss/internal/version"
-	"truss/server/internal/api"
+	"github.com/Hrishikeshgithub/TRUSS/internal/version"
+	"github.com/Hrishikeshgithub/TRUSS/server/internal/api"
 )
 
 func main() {
