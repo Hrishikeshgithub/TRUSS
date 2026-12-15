@@ -198,3 +198,20 @@ func TestListDevicesOrdered(t *testing.T) {
 		t.Fatalf("other network: %v, %v", empty, err)
 	}
 }
+
+func TestDeviceByPublicKey(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	want, _, err := st.RegisterDevice(ctx, params("laptop", "key-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.DeviceByPublicKey(ctx, "key-a")
+	if err != nil || got.ID != want.ID || got.VirtualIP != want.VirtualIP {
+		t.Fatalf("got %+v, err %v", got, err)
+	}
+	if _, err := st.DeviceByPublicKey(ctx, "unknown"); !errors.Is(err, ErrDeviceNotFound) {
+		t.Fatalf("err = %v, want ErrDeviceNotFound", err)
+	}
+}

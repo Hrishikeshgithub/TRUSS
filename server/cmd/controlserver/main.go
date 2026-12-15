@@ -46,9 +46,22 @@ func main() {
 	}
 	defer st.Close()
 
+	deps := api.Deps{Devices: st, EnrollKey: enrollKey}
+	relayAddr, relaySecret := os.Getenv("TRUSS_RELAY_ADDR"), os.Getenv("TRUSS_RELAY_SECRET")
+	switch {
+	case relayAddr != "" && len(relaySecret) >= 16:
+		deps.Relay = &api.RelayConfig{Addr: relayAddr, Secret: []byte(relaySecret)}
+		log.Info("relay advertised to devices", "addr", relayAddr)
+	case relayAddr != "" || relaySecret != "":
+		log.Error("set both TRUSS_RELAY_ADDR and TRUSS_RELAY_SECRET (at least 16 characters), or neither")
+		os.Exit(1)
+	default:
+		log.Warn("no relay configured; devices will not be able to connect through a relay")
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           api.NewRouter(api.Deps{Devices: st, EnrollKey: enrollKey}),
+		Handler:           api.NewRouter(deps),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,

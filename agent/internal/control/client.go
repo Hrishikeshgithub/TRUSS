@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -138,4 +139,25 @@ func (c *Client) ListDevices(ctx context.Context, enrollKey string) ([]Device, e
 		return nil, err
 	}
 	return out.Devices, nil
+}
+
+// RelayInfo tells the agent where the relay is and carries its token.
+type RelayInfo struct {
+	Addr  string `json:"addr"`
+	Token string `json:"token"` // hex
+}
+
+// Netmap is this device's view of the network.
+type Netmap struct {
+	Self        Device     `json:"self"`
+	Peers       []Device   `json:"peers"`
+	NetworkCIDR string     `json:"network_cidr"`
+	Relay       *RelayInfo `json:"relay,omitempty"`
+}
+
+// Netmap fetches the peers and relay information for the device with public key nodeKey.
+func (c *Client) Netmap(ctx context.Context, enrollKey, nodeKey string) (Netmap, error) {
+	var nm Netmap
+	_, err := c.do(ctx, http.MethodGet, "/api/v1/netmap?node_key="+url.QueryEscape(nodeKey), enrollKey, nil, &nm)
+	return nm, err
 }

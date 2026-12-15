@@ -21,6 +21,7 @@ import (
 type DeviceStore interface {
 	RegisterDevice(ctx context.Context, p store.RegisterParams) (store.Device, bool, error)
 	ListDevices(ctx context.Context, network string) ([]store.Device, error)
+	DeviceByPublicKey(ctx context.Context, key string) (store.Device, error)
 }
 
 // RegisterRequest is the body of POST /api/v1/devices.
@@ -59,7 +60,10 @@ var (
 type deviceHandlers struct {
 	store   DeviceStore
 	network string
+	relay   *RelayConfig // nil when no relay is configured
 }
+
+func decodeBase64(s string) ([]byte, error) { return base64.StdEncoding.DecodeString(s) }
 
 func toResponse(d store.Device) DeviceResponse {
 	return DeviceResponse{

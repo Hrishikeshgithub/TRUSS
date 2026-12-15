@@ -20,8 +20,9 @@ type HealthResponse struct {
 // empty, only the health endpoint is served.
 type Deps struct {
 	Devices   DeviceStore
-	EnrollKey string // shared secret a device must present (development only)
-	Network   string // network name devices join, default "default"
+	EnrollKey string       // shared secret a device must present (development only)
+	Network   string       // network name devices join, default "default"
+	Relay     *RelayConfig // optional; when set, netmaps include relay address and token
 }
 
 // NewRouter returns the control server's HTTP router.
@@ -34,9 +35,10 @@ func NewRouter(d Deps) http.Handler {
 		if network == "" {
 			network = "default"
 		}
-		h := &deviceHandlers{store: d.Devices, network: network}
+		h := &deviceHandlers{store: d.Devices, network: network, relay: d.Relay}
 		mux.Handle("POST /api/v1/devices", requireKey(d.EnrollKey, http.HandlerFunc(h.register)))
 		mux.Handle("GET /api/v1/devices", requireKey(d.EnrollKey, http.HandlerFunc(h.list)))
+		mux.Handle("GET /api/v1/netmap", requireKey(d.EnrollKey, http.HandlerFunc(h.netmap)))
 	}
 	return mux
 }

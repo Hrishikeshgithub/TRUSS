@@ -4,7 +4,7 @@
 
 TRUSS connects all of your devices (laptops, servers, phones) into one private, encrypted network that you manage from a single dashboard, whichever Wi-Fi or mobile network each device is on. It is a from-scratch, open implementation of the core ideas behind mesh VPNs such as Tailscale: identity-based login, WireGuard-encrypted peer-to-peer tunnels, NAT traversal with relay fallback, and default-deny access rules.
 
-> Status: early development. Done so far: control server with PostgreSQL, device registration, private IP allocation, and the `truss` CLI. Not ready for production use.
+> Status: early development. Done so far: control server with PostgreSQL, device registration, private IP allocation, a relay, and a working WireGuard tunnel between devices through the relay (Linux). Direct connections (NAT traversal), the dashboard, access rules and the Windows, macOS and Android agents are still to come. Not ready for production use.
 
 ## How it works
 
@@ -20,21 +20,21 @@ Dashboard (React) ──HTTPS──► Control server (Go) ◄──HTTPS/gRPC�
 - **Data plane** (`agent/`): the device agent creates the virtual interface and WireGuard tunnels.
 - **Relay** (`relay/`): forwards already-encrypted packets only when two devices cannot connect directly.
 
-Full requirements and design: [docs/PRD.md](docs/PRD.md), [docs/TRD.md](docs/TRD.md). API reference: [docs/api.md](docs/api.md).
+Full requirements and design: [docs/PRD.md](docs/PRD.md), [docs/TRD.md](docs/TRD.md). API reference: [docs/api.md](docs/api.md). Relay and tunnel: [docs/relay.md](docs/relay.md).
 
 ## Repository layout
 
 ```
-agent/        device client (truss CLI, trussd daemon later)
+agent/        device software: truss CLI, trussd daemon (relay client, WireGuard tunnel, TUN setup)
 server/       control server (api, store, ipam)
-relay/        STUN + relay server (next milestone)
+relay/        relay server command (the code is in internal/relay)
 dashboard/    web UI (later)
 proto/        gRPC / protobuf definitions
 deploy/       Docker Compose and deployment files
 scripts/      developer helper scripts
 research/     experiments, datasets, notebooks, paper
 docs/         PRD, TRD, API reference
-internal/     code shared by all binaries
+internal/     code shared by all binaries (relay server, relay protocol, version)
 ```
 
 ## Prerequisites
@@ -59,7 +59,8 @@ cd deploy; docker compose up -d postgres; cd ..
 # 4. run all tests (database tests run because TRUSS_TEST_DATABASE_URL is now set)
 go test ./...
 
-# 5. start the control server (applies database migrations on startup)
+# 5. start the relay (terminal 1) and the control server (terminal 2); both read the settings from step 3
+go run ./relay/cmd/relayserver
 go run ./server/cmd/controlserver
 ```
 
@@ -82,6 +83,20 @@ $env:TRUSS_STATE_DIR = "$env:TEMP\truss-phone"; go run ./agent/cmd/truss registe
 $env:TRUSS_STATE_DIR = $null
 ```
 
+### Live demo of the tunnel (Linux or WSL2)
+
+`trussd` creates a real network interface, which needs Linux and root. `scripts/wsl-demo.sh` shows the whole system working: PostgreSQL, control server, relay, and two "devices" in separate network namespaces that have no route to each other. They ping each other and fetch a web page through WireGuard tunnels that go via the relay.
+
+```powershell
+# build the Linux binaries on your PC
+$env:GOOS = "linux"; $env:GOARCH = "amd64"
+go build -o bin/linux/ ./server/cmd/controlserver ./relay/cmd/relayserver ./agent/cmd/truss ./agent/cmd/trussd
+$env:GOOS = $null; $env:GOARCH = $null
+
+# run the demo inside WSL as root (installs PostgreSQL there on first run; cleans up afterwards)
+wsl -d Ubuntu -u root -- bash "/mnt/f/Project Tailscale/truss/scripts/wsl-demo.sh"
+```
+
 ### Configuration (environment variables)
 
 | Variable | Used by | Default | Meaning |
@@ -89,6 +104,9 @@ $env:TRUSS_STATE_DIR = $null
 | `DATABASE_URL` | server | required | PostgreSQL connection string |
 | `TRUSS_ENROLL_KEY` | server, CLI | required | shared secret a device presents to register (development only; real login comes later) |
 | `TRUSS_LISTEN_ADDR` | server | `127.0.0.1:8080` | address the control server listens on |
+| `TRUSS_RELAY_SECRET` | server, relay | required for the relay | shared secret (at least 16 characters) used to issue and check relay tokens |
+| `TRUSS_RELAY_ADDR` | server | unset | relay address advertised to devices, e.g. `tcp://127.0.0.1:8443` or `tls://relay.example.com:443` |
+| `TRUSS_RELAY_LISTEN` | relay | `127.0.0.1:8443` | address the relay listens on (add `TRUSS_RELAY_TLS_CERT` / `TRUSS_RELAY_TLS_KEY` for TLS) |
 | `TRUSS_SERVER` | CLI | `http://127.0.0.1:8080` | control server URL |
 | `TRUSS_STATE_DIR` | CLI | user config dir | where the device identity (including its private key) is stored |
 | `TRUSS_TEST_DATABASE_URL` | tests | unset | enables the database tests |
@@ -96,5 +114,6 @@ $env:TRUSS_STATE_DIR = $null
 ## Security notes
 
 - Never commit `.env` files, private keys (`*.pem`, `*.key`) or tokens. `.gitignore` blocks the common ones.
+- The relay only ever sees WireGuard ciphertext. Use a `tls://` relay address on untrusted networks to also hide who talks to whom.
 - The control server stores only public keys. A device's private key stays in its local `device.json` (owner-only permissions on Linux and macOS).
 - The enrollment key is a development stand-in. Do not expose the server to the internet with it; OAuth login replaces it in a later milestone.

@@ -123,6 +123,7 @@ This document defines the architecture, protocols, data model, APIs, security de
 - **Relay:** Agents open an authenticated TLS/WebSocket connection and identify with their public key. The relay forwards opaque frames to the destination key's connection. It never has access to WireGuard keys, so it cannot read payloads.
 - **Frame format (sketch):** `type(1) | dst_pubkey(32) | length(2) | payload`. Types: `SEND`, `RECV`, `PING`, `PONG`, `HELLO`.
 - Rate limits and per-key bandwidth caps protect against abuse.
+- **Implemented in P2:** see [relay.md](relay.md) for the frame layout and token authentication actually used. They differ slightly from this sketch.
 
 ### 5.3 Agent (`trussd`)
 

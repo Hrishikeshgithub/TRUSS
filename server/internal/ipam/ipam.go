@@ -6,6 +6,10 @@ import (
 	"net/netip"
 )
 
+// DefaultCIDR is the private address range TRUSS networks use (carrier-grade NAT space,
+// which does not clash with typical home or office networks).
+const DefaultCIDR = "100.64.0.0/10"
+
 // ErrFull is returned when every usable address in the network is taken.
 var ErrFull = errors.New("ipam: no free addresses left in the network")
 

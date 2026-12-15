@@ -81,6 +81,28 @@ Lists the devices of the network, oldest first.
 {"devices": [ { "id": 1, "name": "laptop", "virtual_ip": "100.64.0.1", "...": "..." } ]}
 ```
 
+## GET /api/v1/netmap?node_key=<base64 public key>
+
+Returns the calling device's view of the network: itself, its peers, the network range and (if configured) the relay. Used by `trussd`.
+
+```json
+{
+  "self":  { "id": 1, "name": "laptop", "virtual_ip": "100.64.0.1", "...": "..." },
+  "peers": [ { "id": 2, "name": "phone", "virtual_ip": "100.64.0.2", "...": "..." } ],
+  "network_cidr": "100.64.0.0/10",
+  "relay": { "addr": "tcp://203.0.113.5:8443", "token": "<hex>" }
+}
+```
+
+| Status | Meaning |
+|---|---|
+| `200` | success; `relay` is omitted when the server has no relay configured |
+| `400` | `node_key` missing or not a base64 32-byte key |
+| `401` | missing or invalid enrollment key |
+| `404` | no device is registered with this key |
+
+The relay token is valid only for the requesting device's key. See [relay.md](relay.md).
+
 ## Address allocation
 
 - The network `default` uses `100.64.0.0/10`.

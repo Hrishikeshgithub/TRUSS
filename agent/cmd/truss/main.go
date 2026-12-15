@@ -27,6 +27,7 @@ Usage:
   truss register [--server URL] [--name NAME]     register this device
   truss status                                    show this device's identity
   truss devices [--server URL]                    list devices in the network
+  truss netmap                                    show this device's peers and relay
 
 Environment:
   TRUSS_SERVER       control server URL (default http://127.0.0.1:8080)
@@ -51,6 +52,8 @@ func main() {
 		os.Exit(status())
 	case "devices":
 		os.Exit(devices(args))
+	case "netmap":
+		os.Exit(netmap())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
@@ -200,6 +203,37 @@ func devices(args []string) int {
 	fmt.Fprintln(tw, "ID\tNAME\tVIRTUAL IP\tOS\tSTATUS")
 	for _, d := range list {
 		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\n", d.ID, d.Name, d.VirtualIP, d.OS, d.Status)
+	}
+	_ = tw.Flush()
+	return 0
+}
+
+func netmap() int {
+	d, err := state.Load()
+	if err != nil {
+		return fail("%v", err)
+	}
+	enrollKey := os.Getenv("TRUSS_ENROLL_KEY")
+	if enrollKey == "" {
+		return fail("set TRUSS_ENROLL_KEY to the server's enrollment key")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	nm, err := control.New(d.Server).Netmap(ctx, enrollKey, d.PublicKey)
+	if err != nil {
+		return fail("%v", err)
+	}
+	fmt.Printf("this device: %s (%s) in network %s\n", nm.Self.Name, nm.Self.VirtualIP, nm.NetworkCIDR)
+	if nm.Relay != nil {
+		fmt.Printf("relay:       %s\n", nm.Relay.Addr) // the token is never printed
+	} else {
+		fmt.Println("relay:       none configured on the server")
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 8, 2, ' ', 0)
+	fmt.Fprintln(tw, "\nPEER\tVIRTUAL IP\tOS")
+	for _, p := range nm.Peers {
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", p.Name, p.VirtualIP, p.OS)
 	}
 	_ = tw.Flush()
 	return 0

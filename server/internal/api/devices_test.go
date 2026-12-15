@@ -48,6 +48,15 @@ func (f *fakeStore) ListDevices(context.Context, string) ([]store.Device, error)
 	return f.devices, nil
 }
 
+func (f *fakeStore) DeviceByPublicKey(_ context.Context, key string) (store.Device, error) {
+	for _, d := range f.devices {
+		if d.NodePublicKey == key {
+			return d, nil
+		}
+	}
+	return store.Device{}, store.ErrDeviceNotFound
+}
+
 func validKey() string { return base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)) }
 
 func do(t *testing.T, h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {

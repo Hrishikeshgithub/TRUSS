@@ -18,6 +18,8 @@ import (
 var (
 	// ErrNetworkNotFound means the named network does not exist.
 	ErrNetworkNotFound = errors.New("store: network not found")
+	// ErrDeviceNotFound means no device has the given public key.
+	ErrDeviceNotFound = errors.New("store: device not found")
 	// ErrNameTaken means another device in the network already uses that name.
 	ErrNameTaken = errors.New("store: device name already taken in this network")
 )
@@ -186,4 +188,13 @@ func (s *Store) ListDevices(ctx context.Context, network string) ([]Device, erro
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// DeviceByPublicKey returns the device registered with the given public key.
+func (s *Store) DeviceByPublicKey(ctx context.Context, key string) (Device, error) {
+	d, err := scanDevice(s.pool.QueryRow(ctx, `SELECT `+deviceCols+` FROM devices d WHERE d.node_pubkey = $1`, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Device{}, ErrDeviceNotFound
+	}
+	return d, err
 }
